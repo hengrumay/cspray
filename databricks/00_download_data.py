@@ -1,4 +1,8 @@
 # Databricks notebook source
+# /// script
+# [tool.databricks.environment]
+# environment_version = "1"
+# ///
 # MAGIC %md
 # MAGIC ## Ingest data from CELL X GENE into Unity Catalog
 # MAGIC  - provide your catalog and schmea name in the the config.yaml
@@ -29,7 +33,7 @@ spark.sql(f"CREATE VOLUME IF NOT EXISTS {CATALOG}.{SCHEMA}.raw_h5ad")
 
 # COMMAND ----------
 
-SERVERLESS = False
+SERVERLESS = True #False
 
 if not SERVERLESS:
   CORES_PER_WORKER = 4 # YOULL NEED TO SET THIS
@@ -44,30 +48,58 @@ print(CORES)
 
 # COMMAND ----------
 
-import gget
 import cellxgene_census
-gget.setup("cellxgene")
+versions = cellxgene_census.get_census_version_directory()
+# Show the available version keys
+print("Available versions (sorted):")
+for k in sorted(versions.keys()):
+    print(f"  {k}")
 
-df = gget.cellxgene(
-    meta_only=True,
-    census_version=CENSUS_VERSION,  
-    species="homo_sapiens", 
-    is_primary_data=True,
-    suspension_type='cell',
-    column_names=[
-        'dataset_id',
-        'assay',
-        'cell_type',
-        'donor_id'
-    ]
-)
+# Available versions (sorted):
+#   2023-05-15
+#   2023-07-25
+#   2023-12-15
+#   2024-05-20
+#   2024-07-01
+#   2025-01-30
+#   2025-11-04
+#   2025-11-08
+#   2025-11-10
+#   2025-11-17
+#   latest
+#   stable
 
-sdf = spark.createDataFrame(df)
+# COMMAND ----------
 
-sdf_count = sdf.groupBy('dataset_id').count().sort('count', ascending=False)
+# INFO:cellxgene_census:The "stable" release is currently 2025-11-08. Specify 'census_version="2025-11-08"' in future calls to open_soma() to ensure data consistency.
+
+
+# COMMAND ----------
+
+import cellxgene_census
+from collections import Counter
+import pandas as pd
+
+valid_versions = cellxgene_census.get_census_version_directory()
+if not CENSUS_VERSION or CENSUS_VERSION not in valid_versions:
+    CENSUS_VERSION = "stable"
+
+counts = Counter()
+with cellxgene_census.open_soma(census_version=CENSUS_VERSION) as census:
+    obs_iter = census["census_data"]["homo_sapiens"].obs.read(
+        value_filter="is_primary_data == True and suspension_type == 'cell'",
+        column_names=["dataset_id"]
+    )
+    for arrow_table in obs_iter:
+        counts.update(arrow_table.column("dataset_id").to_pylist())
+
+count_df = pd.DataFrame(
+    [{"dataset_id": k, "count": v} for k, v in counts.items()]
+).sort_values("count", ascending=False)
+
+sdf_count = spark.createDataFrame(count_df)
 sdf_count.write.format("delta").mode('overwrite').saveAsTable(f'{CATALOG}.{SCHEMA}.cellxgene_cell_counts')
 sdf_count = spark.table(f'{CATALOG}.{SCHEMA}.cellxgene_cell_counts')
-
 
 # COMMAND ----------
 
